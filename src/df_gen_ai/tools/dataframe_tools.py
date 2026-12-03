@@ -17,15 +17,6 @@ REDO_DIR = HISTORY_DIR / "redo"
 # LOAD DATAFRAME
 # =========================================
 
-def load_dataframe():
-
-    if not DATA_FILE.exists():
-        raise FileNotFoundError(
-            "No dataset loaded. Please upload a CSV file first."
-        )
-
-    return pd.read_csv(DATA_FILE)
-
 def initialize_dataset(df):
 
     DATA_DIR.mkdir(parents=True, exist_ok=True)
@@ -35,6 +26,16 @@ def initialize_dataset(df):
 
     # Create initial working copy
     df.to_csv(DATA_FILE, index=False)
+
+def load_dataframe():
+
+    if not DATA_FILE.exists():
+        raise FileNotFoundError(
+            "No dataset loaded. Please upload a CSV file first."
+        )
+
+    return pd.read_csv(DATA_FILE)
+
 
 def clear_dataset():
     """Remove the app's dataset, undo/redo history, and generated plots."""
@@ -474,4 +475,576 @@ def describe_columns(columns: list):
         "status": "completed",
         "columns_described": len(results),
         "results": results
+    }
+
+
+# =========================================
+# SELECT DATAFRAME COLUMNS
+# =========================================
+
+def select_columns(
+    selection_mode: str,
+    columns: list | None = None,
+    start: str | int | None = None,
+    end: str | int | None = None,
+    n: int | None = None
+):
+    df = load_dataframe()
+
+    selection_mode = selection_mode.lower().strip()
+
+    if not df.columns.is_unique:
+        raise ValueError(
+            "Column selection requires unique column names. "
+            "The current DataFrame contains duplicate column names."
+        )
+
+    total_columns = len(df.columns)
+    selected_positions = []
+
+    # -------------------------------------
+    # 1. Select by column names
+    # -------------------------------------
+
+    if selection_mode == "names":
+
+        if not columns:
+            raise ValueError("Provide at least one column name.")
+
+        if len(columns) != len(set(columns)):
+            raise ValueError("Duplicate column names were provided.")
+
+        missing_columns = [
+            col for col in columns
+            if col not in df.columns
+        ]
+
+        if missing_columns:
+            raise ValueError(
+                f"Columns not found: {missing_columns}"
+            )
+
+        selected_positions = [
+            df.columns.get_loc(col)
+            for col in columns
+        ]
+
+    # -------------------------------------
+    # 2. Select by column positions
+    # -------------------------------------
+
+    elif selection_mode == "positions":
+
+        if not columns:
+            raise ValueError("Provide at least one column position.")
+
+        if any(
+            isinstance(pos, bool) or not isinstance(pos, int)
+            for pos in columns
+        ):
+            raise ValueError("Column positions must be integers.")
+
+        if len(columns) != len(set(columns)):
+            raise ValueError("Duplicate column positions were provided.")
+
+        if any(pos < 1 or pos > total_columns for pos in columns):
+            raise ValueError(
+                f"Column positions must be between 1 and {total_columns}."
+            )
+
+        # Convert 1-based positions to 0-based indexes
+        selected_positions = [
+            pos - 1 for pos in columns
+        ]
+
+    # -------------------------------------
+    # 3. Select an inclusive position range
+    # -------------------------------------
+
+    elif selection_mode == "position_range":
+
+        if (
+            isinstance(start, bool) or
+            isinstance(end, bool) or
+            not isinstance(start, int) or
+            not isinstance(end, int)
+        ):
+            raise ValueError("Start and end must be integer positions.")
+
+        if start < 1 or end > total_columns or start > end:
+            raise ValueError(
+                f"Provide a valid inclusive range between 1 and {total_columns}."
+            )
+
+        selected_positions = list(
+            range(start - 1, end)
+        )
+
+    # -------------------------------------
+    # 4. Select an inclusive column-name range
+    # -------------------------------------
+
+    elif selection_mode == "name_range":
+
+        if not isinstance(start, str) or not isinstance(end, str):
+            raise ValueError(
+                "Start and end must be column names."
+            )
+
+        if start not in df.columns:
+            raise ValueError(f"Start column not found: {start}")
+
+        if end not in df.columns:
+            raise ValueError(f"End column not found: {end}")
+
+        start_position = df.columns.get_loc(start)
+        end_position = df.columns.get_loc(end)
+
+        if start_position > end_position:
+            raise ValueError(
+                "Start column must appear before end column."
+            )
+
+        selected_positions = list(
+            range(start_position, end_position + 1)
+        )
+
+    # -------------------------------------
+    # 5. Select first N columns
+    # -------------------------------------
+
+    elif selection_mode == "first_n":
+
+        if (
+            isinstance(n, bool) or
+            not isinstance(n, int) or
+            n < 1 or
+            n > total_columns
+        ):
+            raise ValueError(
+                f"N must be between 1 and {total_columns}."
+            )
+
+        selected_positions = list(range(n))
+
+    # -------------------------------------
+    # 6. Select last N columns
+    # -------------------------------------
+
+    elif selection_mode == "last_n":
+
+        if (
+            isinstance(n, bool) or
+            not isinstance(n, int) or
+            n < 1 or
+            n > total_columns
+        ):
+            raise ValueError(
+                f"N must be between 1 and {total_columns}."
+            )
+
+        selected_positions = list(
+            range(total_columns - n, total_columns)
+        )
+
+    else:
+        raise ValueError(
+            "Invalid selection mode. Choose names, positions, "
+            "position_range, name_range, first_n or last_n."
+        )
+
+    # -------------------------------------
+    # Apply selection and save
+    # -------------------------------------
+
+    selected_df = df.iloc[:, selected_positions].copy()
+
+    # Save only after successful validation
+    save_dataframe(selected_df)
+
+    selected_columns = selected_df.columns.tolist()
+
+    return {
+        "status": "success",
+        "selection_mode": selection_mode,
+        "selected_columns": selected_columns,
+        "selected_positions": [
+            pos + 1 for pos in selected_positions
+        ],
+        "total_columns_selected": len(selected_columns),
+        "shape": selected_df.shape,
+        "message": (
+            f"Successfully selected {len(selected_columns)} columns."
+        )
+    }
+
+
+
+
+# =========================================
+# FILTER DATAFRAME ROWS
+# =========================================
+
+def filter_rows(condition: dict):
+
+    df = load_dataframe()
+
+    if not isinstance(condition, dict) or not condition:
+        raise ValueError("Provide a valid filter condition.")
+
+    if not df.columns.is_unique:
+        raise ValueError(
+            "Row filtering requires unique column names. "
+            "The current DataFrame contains duplicate column names."
+        )
+
+    valid_operators = {
+        "=", "!=", ">", "<", ">=", "<=",
+        "in", "not_in", "not in",
+        "between", "not_between", "not between",
+        "is null", "is missing",
+        "is not null", "is not missing",
+        "is present", "is not present"
+    }
+    # -------------------------------------
+    # Evaluate individual conditions
+    # -------------------------------------
+
+    def evaluate_condition(node):
+
+        if not isinstance(node, dict):
+            raise ValueError("Each condition must be a dictionary.")
+
+        # ---------------------------------
+        # Logical AND / OR
+        # ---------------------------------
+
+        if "logic" in node:
+
+            logic = node["logic"].upper().strip()
+
+            if logic in {"AND", "OR"}:
+
+                conditions = node.get("conditions")
+
+                if not isinstance(conditions, list) or not conditions:
+                    raise ValueError(
+                        f"{logic} requires a non-empty conditions list."
+                    )
+
+                masks = [
+                    evaluate_condition(item)
+                    for item in conditions
+                ]
+
+                result = masks[0]
+
+                for mask in masks[1:]:
+
+                    if logic == "AND":
+                        result = result & mask
+
+                    else:
+                        result = result | mask
+
+                return result
+
+            # ---------------------------------
+            # Logical NOT
+            # ---------------------------------
+
+            elif logic == "NOT":
+
+                nested_condition = node.get("condition")
+
+                if not isinstance(nested_condition, dict):
+                    raise ValueError(
+                        "NOT requires a nested condition."
+                    )
+
+                return ~evaluate_condition(nested_condition)
+
+            else:
+                raise ValueError(
+                    "Invalid logical operator. Use AND, OR or NOT."
+                )
+
+        # ---------------------------------
+        # Individual column condition
+        # ---------------------------------
+
+        column = node.get("column")
+        operator = node.get("operator")
+
+        if not isinstance(column, str) or not column:
+            raise ValueError("Every condition must specify a column.")
+
+        if column not in df.columns:
+            raise ValueError(f"Column not found: {column}")
+
+        if not isinstance(operator, str):
+            raise ValueError("Every condition must specify an operator.")
+
+        operator = operator.lower().strip()
+
+        if operator not in valid_operators:
+            raise ValueError(
+                f"Invalid operator: {operator}. "
+                f"Supported operators: {sorted(valid_operators)}."
+            )
+
+        series = df[column]
+
+        # ---------------------------------
+        # Missing / present value operators
+        # ---------------------------------
+
+        if operator in {"is null", "is missing", "is not present"}:
+            mask = series.isna()
+
+        elif operator in {
+            "is not null", "is not missing", "is present"
+        }:
+            mask = series.notna()
+        
+
+        # ---------------------------------
+        # Membership operators
+        # ---------------------------------
+
+        elif operator in {"in", "not_in", "not in"}:
+
+            values = node.get("values")
+
+            if not isinstance(values, list) or not values:
+                raise ValueError(
+                    f"Operator '{operator}' requires a non-empty values list."
+                )
+
+            mask = series.isin(values)
+            if operator in {"not_in", "not in"}:
+                mask = ~mask
+
+        # ---------------------------------
+        # Range operators
+        # ---------------------------------
+
+        elif operator in {"between", "not_between", "not between"}:
+
+            lower = node.get("lower")
+            upper = node.get("upper")
+
+            if (
+                isinstance(lower, bool) or
+                isinstance(upper, bool) or
+                not isinstance(lower, (int, float)) or
+                not isinstance(upper, (int, float))
+            ):
+                raise ValueError(
+                    f"Numeric lower and upper boundaries are required "
+                    f"for column '{column}'."
+                )
+
+            if lower > upper:
+                raise ValueError(
+                    f"Lower boundary cannot exceed upper boundary "
+                    f"for column '{column}'."
+                )
+
+            if not pd.api.types.is_numeric_dtype(series):
+                raise ValueError(
+                    f"Column '{column}' must be numeric for range filtering."
+                )
+
+            if operator == "between":
+                mask = series.ge(lower) & series.le(upper)
+
+            else:
+                mask = series.lt(lower) | series.gt(upper)
+
+        # ---------------------------------
+        # Comparison operators
+        # ---------------------------------
+
+        else:
+
+            if "value" not in node:
+                raise ValueError(
+                    f"Operator '{operator}' requires a value."
+                )
+
+            value = node["value"]
+
+            if operator in {">", "<", ">=", "<="}:
+
+                if (
+                    isinstance(value, bool) or
+                    not isinstance(value, (int, float))
+                ):
+                    raise ValueError(
+                        f"Operator '{operator}' requires a numeric value."
+                    )
+
+                if not pd.api.types.is_numeric_dtype(series):
+                    raise ValueError(
+                        f"Column '{column}' must be numeric "
+                        f"for operator '{operator}'."
+                    )
+
+            try:
+
+                if operator == "=":
+                    mask = series.eq(value)
+
+                elif operator == "!=":
+                    mask = series.ne(value)
+
+                elif operator == ">":
+                    mask = series.gt(value)
+
+                elif operator == "<":
+                    mask = series.lt(value)
+
+                elif operator == ">=":
+                    mask = series.ge(value)
+
+                elif operator == "<=":
+                    mask = series.le(value)
+
+            except (TypeError, ValueError):
+                raise ValueError(
+                    f"Value '{value}' is incompatible with column '{column}'."
+                )
+
+        return mask.fillna(False).astype(bool)
+
+    # -------------------------------------
+    # Evaluate complete condition tree
+    # -------------------------------------
+
+    combined_mask = evaluate_condition(condition)
+
+    # -------------------------------------
+    # Apply filtering
+    # -------------------------------------
+
+    filtered_df = df.loc[combined_mask].copy()
+
+    rows_before = len(df)
+    rows_after = len(filtered_df)
+    rows_removed = rows_before - rows_after
+
+    # Save only after successful validation
+    save_dataframe(filtered_df)
+
+    return {
+        "status": "success",
+        "condition": condition,
+        "rows_before": rows_before,
+        "rows_after": rows_after,
+        "rows_removed": rows_removed,
+        "shape": filtered_df.shape,
+        "message": (
+            f"Successfully filtered DataFrame. "
+            f"{rows_after} rows retained and "
+            f"{rows_removed} rows removed."
+        )
+    }
+
+# =========================================
+# REMOVE DATAFRAME COLUMNS
+# =========================================
+
+def remove_columns(
+    removal_mode: str,
+    columns: list | None = None
+):
+    df = load_dataframe()
+
+    removal_mode = removal_mode.lower().strip()
+
+    if not df.columns.is_unique:
+        raise ValueError(
+            "Column removal requires unique column names."
+        )
+
+    total_columns = len(df.columns)
+
+    if not columns:
+        raise ValueError("Provide at least one column to remove.")
+
+    if removal_mode == "names":
+
+        if not all(isinstance(col, str) for col in columns):
+            raise ValueError("Column names must be strings.")
+
+        if len(columns) != len(set(columns)):
+            raise ValueError("Duplicate column names were provided.")
+
+        missing_columns = [
+            col for col in columns
+            if col not in df.columns
+        ]
+
+        if missing_columns:
+            raise ValueError(
+                f"Columns not found: {missing_columns}"
+            )
+
+        removed_columns = columns.copy()
+
+    elif removal_mode == "positions":
+
+        if any(
+            isinstance(pos, bool) or not isinstance(pos, int)
+            for pos in columns
+        ):
+            raise ValueError(
+                "Column positions must be integers."
+            )
+
+        if len(columns) != len(set(columns)):
+            raise ValueError(
+                "Duplicate column positions were provided."
+            )
+
+        if any(
+            pos < 1 or pos > total_columns
+            for pos in columns
+        ):
+            raise ValueError(
+                f"Column positions must be between 1 and {total_columns}."
+            )
+
+        removed_columns = [
+            df.columns[pos - 1]
+            for pos in columns
+        ]
+
+    else:
+        raise ValueError(
+            "Invalid removal mode. Choose names or positions."
+        )
+
+    if len(removed_columns) == total_columns:
+        raise ValueError(
+            "Cannot remove all columns. "
+            "At least one column must remain."
+        )
+
+    remaining_df = df.drop(
+        columns=removed_columns
+    ).copy()
+
+    save_dataframe(remaining_df)
+
+    return {
+        "status": "success",
+        "removed_columns": removed_columns,
+        "remaining_columns": remaining_df.columns.tolist(),
+        "total_columns_removed": len(removed_columns),
+        "shape": remaining_df.shape,
+        "message": (
+            f"Successfully removed {len(removed_columns)} columns."
+        )
     }

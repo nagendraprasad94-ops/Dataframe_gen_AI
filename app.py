@@ -29,6 +29,7 @@ from df_gen_ai.tools.dataframe_tools import (
     clear_dataset
 )
 from pathlib import Path
+from io import BytesIO
 # =========================================
 # PAGE CONFIGURATION
 # =========================================
@@ -124,9 +125,9 @@ def get_runtime():
 
 @st.cache_resource
 def get_graph():
+    print("BUILD_GRAPH IMPORTED FROM:", build_graph.__code__.co_filename)
 
     runtime = get_runtime()
-
     return runtime.run(build_graph())
 
 
@@ -218,6 +219,39 @@ with st.sidebar:
 
         st.caption(
             f"File: {st.session_state.dataset_id[0]}"
+        )
+        # DOWNLOAD DATASET
+        st.divider()
+        st.subheader("Download Dataset")
+
+        download_df = load_dataframe()
+
+        # CSV Download
+        csv_data = download_df.to_csv(index=False).encode("utf-8")
+
+        st.download_button(
+            label="Download CSV",
+            data=csv_data,
+            file_name="processed_dataset.csv",
+            mime="text/csv",
+            use_container_width=True
+        )
+
+        # Excel Download
+        excel_buffer = BytesIO()
+
+        download_df.to_excel(
+            excel_buffer,
+            index=False,
+            engine="openpyxl"
+        )
+
+        st.download_button(
+            label="Download Excel",
+            data=excel_buffer.getvalue(),
+            file_name="processed_dataset.xlsx",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            use_container_width=True
         )
 
 
@@ -487,7 +521,92 @@ st.divider()
 
 st.subheader("Chat with your DataFrame Agent")
 
+############################################
+#COLUMN DESCRIPTION RENDERING FUNCTION
+############################################
+def render_column_description(description):
 
+    if not description or not description.get("results"):
+        return
+
+    st.subheader("Column Description")
+
+    results = description["results"]
+
+    continuous_data = []
+    categorical_data = []
+    missing_columns = []
+
+    for item in results:
+
+        if item.get("status") == "missing_values_found":
+            missing_columns.append({
+                "Column": item["column"],
+                "Message": item["message"]
+            })
+
+        elif item.get("type") == "continuous":
+            continuous_data.append({
+                "Column": item["column"],
+                "Count": item["count"],
+                "Unique Values": item["unique_values"],
+                "Mean": item["mean"],
+                "Median": item["median"],
+                "Standard Deviation": item["std"],
+                "Minimum": item["min"],
+                "Maximum": item["max"],
+                "25th Percentile": item["25_percentile"],
+                "50th Percentile": item["50_percentile"],
+                "75th Percentile": item["75_percentile"]
+            })
+
+        elif item.get("type") == "categorical":
+            for category in item["category_counts"]:
+                categorical_data.append({
+                    "Column": item["column"],
+                    "Category": category["category"],
+                    "Count": category["count"],
+                    "Percentage": category["percentage"]
+                })
+
+    if continuous_data:
+        st.markdown("### Continuous Variables")
+        st.dataframe(
+            pd.DataFrame(continuous_data),
+            hide_index=True,
+            use_container_width=True
+        )
+
+    if categorical_data:
+        st.markdown("### Categorical Variables")
+        categorical_df = pd.DataFrame(categorical_data)
+
+        grouped_data = (
+            categorical_df
+            .groupby("Column")
+            .apply(
+                lambda group: ", ".join(
+                    f"{row['Category']}: {row['Count']} ({row['Percentage']}%)"
+                    for _, row in group.iterrows()
+                ),
+                include_groups=False
+            )
+            .reset_index(name="Category Distribution")
+        )
+
+        st.dataframe(
+            grouped_data,
+            hide_index=True,
+            use_container_width=True
+        )
+
+    if missing_columns:
+        st.markdown("### Columns with Missing Values")
+        st.dataframe(
+            pd.DataFrame(missing_columns),
+            hide_index=True,
+            use_container_width=True
+        )
 
 # =========================================
 # CHAT HISTORY AND LATEST INTERACTION
@@ -510,6 +629,12 @@ for turn_number, turn in enumerate(st.session_state.conversation_turns, start=1)
         ).strip()
         st.write(assistant_response)
 
+        # Render column description for this conversation turn
+        description = turn.get("column_description")
+
+        if description:
+            render_column_description(description)
+        
         visualization = turn.get("visualization")
         if visualization:
             st.image(visualization["image_bytes"], width=550)
@@ -609,98 +734,6 @@ elif not st.session_state.conversation_turns:
         use_container_width=True
     )
 
-# ---------------------------------
-# Display Column Description
-# ---------------------------------
-
-description = st.session_state.column_description
-
-if description and description.get("results"):
-
-    st.subheader("Column Description")
-
-    results = description["results"]
-
-    # Separate continuous and categorical columns
-    continuous_data = []
-    categorical_data = []
-    missing_columns = []
-
-    for item in results:
-
-        if item.get("status") == "missing_values_found":
-            missing_columns.append({
-                "Column": item["column"],
-                "Message": item["message"]
-            })
-
-        elif item.get("type") == "continuous":
-            continuous_data.append({
-                "Column": item["column"],
-                "Count": item["count"],
-                "Unique Values": item["unique_values"],
-                "Mean": item["mean"],
-                "Median": item["median"],
-                "Standard Deviation": item["std"],
-                "Minimum": item["min"],
-                "Maximum": item["max"],
-                "25th Percentile": item["25_percentile"],
-                "50th Percentile": item["50_percentile"],
-                "75th Percentile": item["75_percentile"]
-            })
-
-        elif item.get("type") == "categorical":
-            for category in item["category_counts"]:
-                categorical_data.append({
-                    "Column": item["column"],
-                    "Category": category["category"],
-                    "Count": category["count"],
-                    "Percentage": category["percentage"]
-                })
-
-    # Continuous variables table
-    if continuous_data:
-        st.markdown("### Continuous Variables")
-        st.dataframe(
-            pd.DataFrame(continuous_data),
-            hide_index=True,
-            use_container_width=True
-        )
-
-    # Categorical variables table
-    if categorical_data:
-
-        st.markdown("### Categorical Variables")
-
-        categorical_df = pd.DataFrame(categorical_data)
-
-        grouped_data = (
-            categorical_df
-            .groupby("Column")
-            .apply(
-                lambda group: ", ".join(
-                    f"{row['Category']}: {row['Count']} ({row['Percentage']}%)"
-                    for _, row in group.iterrows()
-                ),
-                include_groups=False
-            )
-            .reset_index(name="Category Distribution")
-        )
-
-        st.dataframe(
-            grouped_data,
-            hide_index=True,
-            use_container_width=True
-        )
-
-    # Columns with missing values
-    if missing_columns:
-        st.markdown("### Columns with Missing Values")
-        st.dataframe(
-            pd.DataFrame(missing_columns),
-            hide_index=True,
-            use_container_width=True
-        )
 
 # =========================================
 # DATAFRAME UNDO / REDO CONTROLS
@@ -868,6 +901,9 @@ if query:
                     start_time = time.perf_counter()
 
                     graph = get_graph()
+                    print("\n========== COMPILED GRAPH ==========")
+                    print(graph.get_graph().draw_mermaid())
+                    print("====================================\n")
 
                     runtime = get_runtime()
 
@@ -898,6 +934,7 @@ if query:
                             print("DEBUG TOOL RESULT:", debug_message.name, debug_message.content)
 
                     st.session_state.column_description = None
+                    current_column_description = None
                     current_visualization = None
                     current_spearman_results = None
                     # Process only messages generated during the current interaction
@@ -916,10 +953,9 @@ if query:
                             "describe_dataframe_column",
                             "describe_entire_dataframe"
                         ]:
-                            st.session_state.column_description = json.loads(
-                                message.content[0]["text"]
-                            )
-
+                           current_column_description = json.loads(
+                               message.content[0]["text"]
+                          )
                         # Capture scatter plot results
                         elif message.name in {"scatter_plot","continuous_vs_categorical_plot",}:
 
@@ -997,6 +1033,7 @@ if query:
                         "assistant_response": str(response.content) if response else "",
                         "dataframe_snapshot": st.session_state.dataframe.copy(deep=True),
                         "spearman_results": current_spearman_results,
+                        "column_description": current_column_description,
                         "visualization": current_visualization,  
                     })
 

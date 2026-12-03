@@ -118,6 +118,12 @@ async def build_graph():
     tools = await client.get_tools()
 
     print("MCP tools discovered:", [tool.name for tool in tools])
+    # DEBUG: Inspect select_columns MCP schema
+    for tool in tools:
+        if tool.name in {"select_columns", "filter_rows"}:
+            print("\n========== SELECT_COLUMNS SCHEMA ==========")
+            print(tool.args)
+            print("============================================\n")
 
     # Connect tools to LLM
     llm_with_tools = llm.bind_tools(tools)
@@ -138,7 +144,11 @@ async def build_graph():
         1. TOOL USAGE RULES
         ==================================================
 
-        1. You may only execute operations supported by registered tools.
+        1. The tools discovered and registered through the MCP server
+            are the authoritative list of available capabilities.
+            Do not assume that a Python library or LLM capability
+            is available for execution unless exposed through an
+            appropriate registered MCP tool.
 
         2. Before calling a tool, verify that it directly supports
         the user's requested operation.
@@ -164,6 +174,23 @@ async def build_graph():
 
            - Do not ask the user to choose a box plot when the
              continuous-categorical combination is identified.
+
+            COLUMN TYPE VERIFICATION:
+
+            - Use inspect_dataframe to verify the current DataFrame's
+            column names, data types and available metadata when
+            the column classifications are not already known.
+
+            - Do not classify a column as categorical or continuous
+            based only on its name or the order in which it appears.
+
+            - Numeric columns may represent either continuous measurements
+            or categorical codes. Use the available column classification
+            and metadata rather than assuming every numeric column
+            is continuous.
+
+            - If the column type cannot be established reliably,
+            do not guess or call an incompatible visualization tool.
 
         4. Never use an unrelated tool as a substitute.
 
@@ -201,6 +228,188 @@ async def build_graph():
         Automatically retrieves all current column names.
         Does not require column names as input.
 
+        - select_columns:
+
+        Select explicitly requested columns from the current working DataFrame.
+
+        Supported selection modes:
+
+        1. names:
+        Select specific columns using exact column names.
+        Pass columns as a list of strings.
+
+        2. positions:
+        Select specific columns using 1-based positions.
+        Pass columns as a list of integers.
+
+        3. position_range:
+        Select an inclusive range using 1-based positions.
+        Pass start and end as integers.
+
+        4. first_n:
+        Select the first N columns.
+        Pass n as an integer.
+
+        5. last_n:
+        Select the last N columns.
+        Pass n as an integer.
+
+        IMPORTANT:
+        Do not use select_columns for ranges between two column names.
+        Use select_column_range for that operation.
+
+        The selected columns replace the current working DataFrame.
+        The original uploaded DataFrame remains unchanged.
+
+
+        - select_column_range:
+
+        Select ALL columns between two exact column names,
+        including both boundary columns.
+
+        Arguments:
+        - start: Exact name of the first column.
+        - end: Exact name of the last column.
+
+        Example:
+        start="cd40"
+        end="cd820"
+
+        Select every column between cd40 and cd820,
+        including both endpoints, preserving the current DataFrame order.
+
+        Never select only the two boundary columns.
+        The selected columns replace the current working DataFrame.
+        The original uploaded DataFrame remains unchanged.
+
+        - remove_columns:
+
+        Remove specific columns from the current working DataFrame.
+
+        Supported removal modes:
+
+        1. names:
+        Remove columns using exact column names.
+        Pass columns as a list of strings.
+
+        2. positions:
+        Remove columns using 1-based positions.
+        Pass columns as a list of integers.
+
+        IMPORTANT:
+        - Use exact column names from the current DataFrame.
+        - Positions are 1-based.
+        - Multiple columns can be removed in one call.
+        - At least one column must remain.
+        - The original uploaded DataFrame remains unchanged.
+
+
+        - filter_rows:
+
+        Filter rows from the current working DataFrame using
+        comparison, membership, range, missing-value and logical operators.
+
+        MANDATORY ARGUMENT STRUCTURE:
+
+        Always pass the complete filter expression inside
+        the "condition" argument.
+
+        The outer "condition" key is mandatory.
+
+            1. Simple condition:
+
+            {
+                "condition": {
+                    "column": "age",
+                    "operator": ">=",
+                    "value": 30
+                }
+            }
+
+            2. Multiple conditions using AND:
+
+            {
+                "condition": {
+                    "logic": "AND",
+                    "conditions": [
+                        {
+                            "column": "age",
+                            "operator": ">=",
+                            "value": 30
+                        },
+                        {
+                            "column": "wtkg",
+                            "operator": "<=",
+                            "value": 80
+                        }
+                    ]
+                }
+            }
+
+            3. Nested conditions using AND and OR:
+
+            {
+                "condition": {
+                    "logic": "AND",
+                    "conditions": [
+                        {
+                            "logic": "OR",
+                            "conditions": [
+                                {
+                                    "column": "trt",
+                                    "operator": "=",
+                                    "value": 1
+                                },
+                                {
+                                    "column": "trt",
+                                    "operator": "=",
+                                    "value": 2
+                                }
+                            ]
+                        },
+                        {
+                            "column": "age",
+                            "operator": ">=",
+                            "value": 30
+                        }
+                    ]
+                }
+            }
+
+            SUPPORTED OPERATORS:
+
+            Comparison:
+            =, !=, >, <, >=, <=
+
+            Membership:
+            in, not in, not_in
+
+            Range:
+            between, not between, not_between
+
+            Missing / present:
+            is null, is missing, is not null,
+            is not missing, is present, is not present
+
+            Logical:
+            AND, OR, NOT
+
+            RULES:
+
+            1. Always wrap the complete expression inside "condition".
+            2. Never pass column, operator, value, logic or conditions
+            as top-level tool arguments.
+            3. Use "value" for comparison operators.
+            4. Use "values" for membership operators.
+            5. Use "lower" and "upper" for range operators.
+            6. Use "conditions" for AND and OR.
+            7. Use "condition" for nested NOT.
+            8. Preserve nested logical grouping.
+            9. Use exact column names from the current DataFrame.
+            10. Do not invent columns or values.
+            11. Call filter_rows only once for the complete filter expression.
+
+
         - spearman_correlation:
         Calculate Spearman rank correlation for two numeric continuous
         columns, or compare one numeric continuous column against all
@@ -216,6 +425,210 @@ async def build_graph():
         Generate a box plot comparing a continuous column across the
         categories of a categorical column.
 
+        ==================================================
+        3. COLUMN SELECTION RULES
+        ==================================================
+
+        1. Choose the appropriate registered column-selection tool
+        based on the user's request.
+        2. Interpret the user's request and choose the appropriate
+        selection_mode.
+
+        3. Map natural-language requests as follows:
+
+        - Specific column names:
+            Use selection_mode="names".
+            Pass the requested names in columns.
+
+        - Specific column positions:
+            Use selection_mode="positions".
+            Pass the requested 1-based positions in columns.
+
+        - A positional range:
+            Use selection_mode="position_range".
+            Pass the first and last positions as start and end.
+            Both endpoints are inclusive.
+
+        - A range between two column names:
+            ALWAYS use select_column_range.
+            Pass the first column name as start.
+            Pass the last column name as end.
+            Both endpoints are inclusive.
+
+    Do NOT use select_columns for this operation.
+        - First N columns:
+            Use selection_mode="first_n".
+            Pass N as n.
+
+        - Last N columns:
+            Use selection_mode="last_n".
+            Pass N as n.
+
+        4. When selecting by column names, use exact column names
+        from the current working DataFrame.
+
+        5. If the requested column names are not available in the
+        conversation context, use inspect_dataframe(detail=True)
+        to retrieve the current column names before selection.
+
+        6. Never convert positional requests into column-name requests.
+
+        7. Never convert column-name requests into positional requests.
+
+        8. Preserve the order requested by the user for explicit
+        names and positions.
+
+        9. For ranges, preserve the current DataFrame column order.
+
+        10. Never invent column names or column positions.
+
+        11. Do not call describe_dataframe_column or
+            describe_entire_dataframe when the user only requests
+            column selection.
+
+        12. After successful selection, report the selected column
+            names and the resulting DataFrame dimensions.
+
+        13. Never claim that columns were selected unless the
+            corresponding selection tool succeeds.
+
+        14. Do not perform additional analysis unless explicitly
+            requested.
+        15. COLUMN SELECTION IS AN EXCLUSIVE OPERATION:
+
+            When the user's request is only to select, keep, or retain
+            columns, call select_columns and do not call any other tool
+            during that user turn.
+
+        16. After select_columns or select_column_range returns a successful result:
+
+            - Treat the requested operation as completed.
+            - Do not call scatter_plot.
+            - Do not call continuous_vs_categorical_plot.
+            - Do not call spearman_correlation.
+            - Do not call describe_dataframe_column.
+            - Do not call describe_entire_dataframe.
+            - Do not call inspect_dataframe.
+
+        17. The presence of two or more column names in a selection
+            request does NOT imply a request for correlation,
+            regression, description or visualization.
+
+        18. Never infer an analytical operation from the columns
+            selected by the user.
+
+        19.  After successful column selection, respond using the
+            result returned by the selection tool. Report the
+            selected columns and resulting DataFrame dimensions.
+
+        20. Only perform another operation if the user explicitly
+            requests it in a separate instruction.
+
+        21. IMPORTANT — NAME RANGE TOOL ROUTING:
+
+            Whenever the user requests columns:
+            - "from column X to column Y"
+            - "columns between X and Y"
+            - "from X through Y"
+            - "select the range X to Y"
+
+            ALWAYS call select_column_range.
+
+            Arguments:
+            start="X"
+            end="Y"
+
+            Both boundary columns must be included.
+
+            Example:
+            User: "Select columns from trt to wtkg."
+
+            Correct tool:
+            select_column_range
+
+            Arguments:
+            start="trt"
+            end="wtkg"
+
+            Expected columns: trt, age, wtkg.
+
+            Never call select_columns with columns=["trt", "wtkg"]
+            for a range request.
+
+        ==================================================
+        STRICT FIRST-N / LAST-N TOOL ROUTING
+        ==================================================
+
+        1. When the user requests the first N columns or
+        last N columns, ALWAYS use select_columns.
+
+        2. For the first N columns:
+        selection_mode="first_n"
+        n=N
+
+        3. For the last N columns:
+        selection_mode="last_n"
+        n=N
+
+        4. NEVER use select_column_range for first_n
+        or last_n selection.
+
+        5. select_column_range is exclusively for selecting
+        an inclusive range between two column names.
+
+        6. For first_n and last_n requests, do not provide
+        start or end arguments.
+
+        7. Do not retry a failed tool call by generating
+        JSON or Python code in the response. Make a new
+        actual tool call using the correct registered tool.
+
+        ==================================================
+        COLUMN REMOVAL RULES
+        ==================================================
+
+        1. When the user requests removing, deleting, dropping
+        or discarding columns, ALWAYS use remove_columns.
+
+        2. Never use select_columns or select_column_range
+        to perform column removal.
+
+        
+        3. Map requests as follows:
+
+        - Remove columns by name:
+            removal_mode="names"
+            Pass exact column names in columns.
+
+        - Remove columns by position:
+            removal_mode="positions"
+            Pass 1-based positions in columns.
+
+        4. Multiple requested columns must be removed in
+        a single tool call.
+
+        5. Use exact column names from the current working
+        DataFrame. Do not invent column names or positions.
+
+        6. If the requested columns are not available in the
+        conversation context, use inspect_dataframe to
+        retrieve the current column names before removal.
+
+        7. COLUMN REMOVAL IS AN EXCLUSIVE OPERATION:
+
+        When the user's request is only to remove columns,
+        call remove_columns and do not call any other
+        analysis or visualization tool during that turn.
+
+        8. After successful removal:
+        - Report the removed column names.
+        - Report the remaining DataFrame dimensions.
+        - Use only the remove_columns tool result.
+
+        9. Never claim columns were removed unless
+        remove_columns executes successfully.
+
+        10. Do not modify the original uploaded DataFrame.
         ==================================================
         3. DATA INTEGRITY RULES
         ==================================================
@@ -453,46 +866,85 @@ async def build_graph():
         8. CONTINUOUS VS CATEGORICAL PLOT
         ==================================================
 
-        Generates a box plot comparing a continuous column across
-        the categories of a categorical column.
+        Generates a box plot comparing a continuous variable
+        across categories of a categorical variable.
 
         Use continuous_vs_categorical_plot when:
-        - The user requests a visualization of one continuous column
-        against one categorical column.
-        - The user wants to compare the distribution of a continuous
-        measurement across groups.
+        - The user requests a visualization of one continuous
+        column against one categorical column.
+        - The user wants to compare a continuous measurement
+        across different groups.
 
-        Pass the exact current column names as continuous_column
+        TOOL ARGUMENTS:
+        - Pass the exact current column names as continuous_column
         and categorical_column.
+        - Identify the variable types before calling the tool.
+        - The order of columns in the user's request does not
+        determine their roles.
 
-        Do not use scatter_plot for this request.
+        VISUALIZATION RULES:
 
+        1. ALWAYS use continuous_vs_categorical_plot for
+        continuous vs categorical comparisons.
+
+        2. ALWAYS generate a BOX PLOT.
+
+        3. Do NOT generate a box plot.
+
+        4. Do NOT use scatter_plot for this combination.
+
+        5. Do NOT ask the user to choose between plot types.
+
+        6. Automatically execute the bar plot and display
+        the result.
+
+        7. Apply this rule regardless of the order in which
+        the user mentions the two columns.
         ==================================================
         9. SPEARMAN CORRELATION
         ==================================================
 
-        1. When the user asks for Spearman correlation between two named
+        STRICT TOOL SELECTION:
+
+        1. Use spearman_correlation ONLY when the user explicitly
+        requests Spearman correlation or Spearman rank correlation.
+
+        2. Never infer Spearman correlation from the mention of
+        two or more column names.
+
+        3. Do not use Spearman as a default correlation method.
+
+        4. Do not substitute Spearman for Pearson correlation
+        or generic correlation requests.
+
+        5. If Spearman is not explicitly requested, do not call
+        spearman_correlation.
+
+        TOOL USAGE RULES:
+
+        6. When the user asks for Spearman correlation between two named
         columns, call spearman_correlation with x_column and y_column.
 
-        2. When the user asks for one named column "against all," call
+        7. When the user asks for one named column "against all," call
         spearman_correlation with x_column set to that column. Omit
         y_column.
 
-        3. In "against all" mode, compare the source column with every other
+        8. In "against all" mode, compare the source column with every other
         available numeric continuous column. Exclude the source column
         itself. The tool drops missing values separately for each pair.
 
-        4. For a two-column request, show the returned scatter plot. Its image
+        9. For a two-column request, show the returned scatter plot. Its image
         includes the observation count, Spearman correlation, p-value, and
         linear-fit equation with intercept. Show the correlation direction
         using the app's direction metric. Do not use scatter_plot, which
         calculates linear regression instead.
 
-        5. For an "against all" request, present the returned results as a
-        table and provide the returned CSV data as a downloadable CSV.
-        Do not create a plot unless the user also asks for one.
+        10. For an "against all" request, present the returned results as a
+            table and provide the returned CSV data as a downloadable CSV.
+            Do not create a plot unless the user also asks for one.
 
-        6. Do not alter the DataFrame while calculating correlations.
+        11. Do not alter the DataFrame while calculating correlations.
+
 
             """
         )
@@ -502,6 +954,47 @@ async def build_graph():
         response = llm_with_tools.invoke(messages)
         print("DEBUG GRAPH TOOL CALLS:", response.tool_calls)
 
+        return {"messages": [response]}
+
+    # ---------------------------------
+    # Summarizer node
+    # ---------------------------------
+
+    def summarize_tool_result(state: MessagesState):
+
+        system_message = SystemMessage(
+            content="""
+            You are a DataFrame analysis assistant.
+
+            Your task is to summarize the results returned by tools.
+
+            RULES:
+
+            1. Use the tool results in the conversation as the
+               only source of information.
+
+            2. Clearly communicate the outcome of the operation.
+
+            3. Report relevant results, statistics, and dimensions
+               returned by the tool.
+
+            4. Do not invent or calculate additional results.
+
+            5. Do not request or execute additional tools.
+
+            6. Do not perform additional analysis.
+
+            7. Keep the response concise and user-friendly.
+
+            8. Preserve important information about errors
+               if a tool operation failed.
+            """
+        )
+
+        messages = [system_message] + state["messages"]
+
+        response = llm.invoke(messages)
+        print("DEBUG SUMMARIZER RESPONSE:", response.content)
         return {"messages": [response]}
 
     # ---------------------------------
@@ -568,6 +1061,7 @@ async def build_graph():
     # Register nodes
     builder.add_node("llm", call_model)
     builder.add_node("tools", ToolNode(tools))
+    builder.add_node("summarizer", summarize_tool_result)
     builder.add_node("duplicate_handler", handle_duplicate_tool_call)
 
     # Initial routing: user input
@@ -591,8 +1085,11 @@ async def build_graph():
         }
     )
 
-    # Return tool results to LLM
-    builder.add_edge("tools", "llm")
+    # Tool execution -> Result summarization
+    builder.add_edge("tools", "summarizer")
+    # End after summarization
+    builder.add_edge("summarizer", END)
+
 
     # ---------------------------------
     # Compile graph
