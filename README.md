@@ -8,6 +8,12 @@ The application combines Large Language Models (LLMs), LangGraph, LangChain, Mod
 
 The application follows a modular and extensible architecture, separating the user interface, agent orchestration, MCP server, and data-processing tools.
 
+## Demo Video
+
+Watch the GenAI DataFrame Agent demonstration on LinkedIn:
+
+[Watch the project demo on LinkedIn](https://lnkd.in/p/gTcFGTX9)
+
 ## Core Architecture
 
 The application consists of four major components:
